@@ -27,6 +27,7 @@ package main
 import (
 	"archive/tar"
 	"context"
+	_ "embed"
 	"encoding/json"
 	"flag"
 	"io"
@@ -63,6 +64,12 @@ var (
 	sourceRuleFile = "df-secret.json"
 	secretRuleFile = "secret.yar"
 )
+
+// builtinSecretRules are always available, even when the threat-intel feed
+// predates a detector or cannot be downloaded.
+//
+//go:embed rules/kubernetes-service-account-token.yar
+var builtinSecretRules string
 
 // Read the regex signatures from config file, options etc.
 // and setup the session to start scanning for secrets
@@ -154,6 +161,9 @@ func downloadRules(ctx context.Context, opts *core.Options) {
 	content, err := threatintel.DownloadFile(ctx, rulesURL)
 	if err != nil {
 		log.Error().Err(err).Msg("failed to download rules, continuing with bundled rules if available")
+		if writeErr := writeBuiltinSecretRules(rulesFile); writeErr != nil {
+			log.Error().Err(writeErr).Msg("failed to write bundled rules")
+		}
 		return
 	}
 
@@ -164,6 +174,9 @@ func downloadRules(ctx context.Context, opts *core.Options) {
 	err = threatintel.ProcessTarGz(content.Bytes(), sourceRuleFile, outRuleFile, processSecretRules)
 	if err != nil {
 		log.Error().Err(err).Msg("failed to process rules")
+		if writeErr := writeBuiltinSecretRules(outRuleFile); writeErr != nil {
+			log.Error().Err(writeErr).Msg("failed to write bundled rules")
+		}
 	}
 }
 
@@ -179,5 +192,21 @@ func processSecretRules(header *tar.Header, reader io.Reader, outPath string) er
 		return err
 	}
 
+	return appendBuiltinSecretRules(outPath)
+}
+
+func appendBuiltinSecretRules(path string) error {
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if _, err := f.WriteString("\n" + builtinSecretRules + "\n"); err != nil {
+		return err
+	}
 	return nil
+}
+
+func writeBuiltinSecretRules(path string) error {
+	return os.WriteFile(path, []byte(builtinSecretRules+"\n"), 0600)
 }

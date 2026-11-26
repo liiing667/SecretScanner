@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/deepfence/SecretScanner/output"
@@ -48,7 +49,50 @@ func scanFile(contents io.ReadSeeker, relPath, fileName, fileExtension, layer st
 		return nil, err
 	}
 
-	return append(simpleSecrets, secrets...), nil
+	return normalizeKubernetesServiceAccountTokenFindings(append(simpleSecrets, secrets...)), nil
+}
+
+// normalizeKubernetesServiceAccountTokenFindings gives every report of the
+// same Kubernetes service account token one identity and one severity.  When
+// the token itself was found in the file contents, the filename-only finding
+// for that file is redundant and is dropped.
+func normalizeKubernetesServiceAccountTokenFindings(findings []output.SecretFound) []output.SecretFound {
+	hasContentsMatch := false
+	for _, finding := range findings {
+		if signature.IsKubernetesServiceAccountTokenRule(finding.RuleName) &&
+			finding.PartToMatch == signature.ContentsPart {
+			hasContentsMatch = true
+			break
+		}
+	}
+
+	normalized := make([]output.SecretFound, 0, len(findings))
+	seen := make(map[string]bool, len(findings))
+	for _, finding := range findings {
+		if !signature.IsKubernetesServiceAccountTokenRule(finding.RuleName) {
+			// The legacy ".log" extension rule used to mask the identity of
+			// token files such as token.log with a low-risk "Log file" hint.
+			if hasContentsMatch && strings.EqualFold(finding.RuleName, "Log file") {
+				continue
+			}
+			normalized = append(normalized, finding)
+			continue
+		}
+		if hasContentsMatch && finding.PartToMatch != signature.ContentsPart {
+			continue
+		}
+		finding.RuleName = signature.KubernetesServiceAccountTokenRule
+		finding.Severity = signature.KubernetesServiceAccountTokenSeverity
+		finding.SeverityScore = signature.KubernetesServiceAccountTokenSeverityScore
+		key := fmt.Sprintf("%s|%s|%d|%d", finding.RuleName, finding.PartToMatch,
+			finding.MatchFromByte, finding.MatchToByte)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		normalized = append(normalized, finding)
+	}
+	return normalized
 }
 
 func Scan(ctx *tasks.ScanContext,

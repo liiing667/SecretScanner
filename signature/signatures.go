@@ -90,6 +90,14 @@ func MatchPatternSignatures(contents io.ReadSeeker, path string, filename string
 		}
 	}
 
+	for _, match := range findKubernetesServiceAccountTokenMatches(
+		readKubernetesTokenContent(contents), path, filename) {
+		tempSecretsFound = appendKubernetesServiceAccountTokenFinding(
+			tempSecretsFound,
+			newKubernetesServiceAccountTokenFinding(path, ContentsPart, match.match, match.start, match.end),
+		)
+	}
+
 	return tempSecretsFound, nil
 }
 
@@ -141,7 +149,29 @@ func MatchSimpleSignatures(contents io.ReadSeeker, path string, filename string,
 		}
 	}
 
+	if secret, ok := MatchKubernetesServiceAccountTokenFilename(path, filename); ok {
+		tempSecretsFound = appendKubernetesServiceAccountTokenFinding(tempSecretsFound, secret)
+	}
+
 	return tempSecretsFound, nil
+}
+
+// appendKubernetesServiceAccountTokenFinding keeps one canonical finding per
+// context.  A signature supplied by an older config and the built-in detector
+// must not produce two different identities for the same credential.
+func appendKubernetesServiceAccountTokenFinding(existing []output.SecretFound, finding output.SecretFound) []output.SecretFound {
+	for i := range existing {
+		if !IsKubernetesServiceAccountTokenRule(existing[i].RuleName) {
+			continue
+		}
+		existing[i].RuleName = KubernetesServiceAccountTokenRule
+		existing[i].Severity = KubernetesServiceAccountTokenSeverity
+		existing[i].SeverityScore = KubernetesServiceAccountTokenSeverityScore
+		if existing[i].PartToMatch == finding.PartToMatch {
+			return existing
+		}
+	}
+	return append(existing, finding)
 }
 
 // ProcessSignatures Process all the extracted signatures from config file, add severity and severity scores, finally
@@ -158,6 +188,7 @@ func ProcessSignatures(configSignatures []core.ConfigSignature) {
 	var patternPathSignatures []core.ConfigSignature
 
 	for i, signature := range configSignatures {
+		signature = canonicalizeKubernetesServiceAccountTokenSignature(signature)
 		signature.ID = i
 
 		if signature.Match != "" {
