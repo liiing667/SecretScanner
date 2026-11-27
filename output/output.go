@@ -79,12 +79,12 @@ func (imageOutput *JSONImageSecretsOutput) AddSecret(secret SecretFound) {
 }
 
 func (imageOutput JSONImageSecretsOutput) WriteJSON() error {
-	return printSecretsToJSON(imageOutput)
-
+	return printSecretsToJSON(imageOutput.Masked())
 }
 
 func (imageOutput JSONImageSecretsOutput) WriteTable() error {
-	return WriteTableOutput(&imageOutput.Secrets)
+	secrets := MaskSecrets(imageOutput.Secrets)
+	return WriteTableOutput(&secrets)
 }
 
 func (dirOutput *JSONDirSecretsOutput) SetDirName(dirName string) {
@@ -103,11 +103,12 @@ func (dirOutput *JSONDirSecretsOutput) GetSecrets() []SecretFound {
 }
 
 func (dirOutput JSONDirSecretsOutput) WriteJSON() error {
-	return printSecretsToJSON(dirOutput)
+	return printSecretsToJSON(dirOutput.Masked())
 }
 
 func (dirOutput JSONDirSecretsOutput) WriteTable() error {
-	return WriteTableOutput(&dirOutput.Secrets)
+	secrets := MaskSecrets(dirOutput.Secrets)
+	return WriteTableOutput(&secrets)
 }
 
 func (imageOutput *JSONDirSecretsOutput) AddSecret(secret SecretFound) {
@@ -128,7 +129,7 @@ func printSecretsToJSON(secretsJSON interface{}) error {
 
 func PrintColoredSecrets(secrets []SecretFound, isFirstSecret *bool) {
 	for _, secret := range secrets {
-		printColoredSecretJSONObject(secret, isFirstSecret)
+		printColoredSecretJSONObject(MaskSecret(secret), isFirstSecret)
 		*isFirstSecret = false
 	}
 }
@@ -178,29 +179,93 @@ func removeFirstLastChar(input string) string {
 	return input[1 : len(input)-1]
 }
 
-func SecretToSecretInfo(out output.IOCFound, matchIndex int) *pb.SecretInfo {
+// SecretToSecretInfo converts either the current YaraHunter finding shape or
+// the historical SecretFound shape.  The variadic index keeps older callers
+// that passed a SecretFound directly source-compatible.
+func SecretToSecretInfo(in any, matchIndex ...int) *pb.SecretInfo {
+	switch found := in.(type) {
+	case output.IOCFound:
+		index := 0
+		if len(matchIndex) > 0 {
+			index = matchIndex[0]
+		}
+		return iocFoundToSecretInfo(found, index)
+	case *output.IOCFound:
+		if found == nil {
+			return emptySecretInfo()
+		}
+		index := 0
+		if len(matchIndex) > 0 {
+			index = matchIndex[0]
+		}
+		return iocFoundToSecretInfo(*found, index)
+	case SecretFound:
+		return secretFoundToSecretInfo(found)
+	case *SecretFound:
+		if found == nil {
+			return emptySecretInfo()
+		}
+		return secretFoundToSecretInfo(*found)
+	default:
+		return emptySecretInfo()
+	}
+}
+
+func emptySecretInfo() *pb.SecretInfo {
+	return &pb.SecretInfo{
+		Match:    &pb.Match{},
+		Severity: &pb.Severity{Level: LOW, Score: float32(lowSeverityDefaultScore)},
+	}
+}
+
+func secretFoundToSecretInfo(found SecretFound) *pb.SecretInfo {
+	masked := MaskSecret(found)
+	return &pb.SecretInfo{
+		ImageLayerId: masked.LayerID,
+		Rule: &pb.MatchRule{
+			Name:             masked.RuleName,
+			SignatureToMatch: masked.Regex,
+		},
+		Match: &pb.Match{
+			FullFilename:   masked.CompleteFilename,
+			MatchedContent: masked.MatchedContents,
+			StartingIndex:  int64(masked.PrintBufferStartIndex),
+		},
+		Severity: &pb.Severity{
+			Level: masked.Severity,
+			Score: float32(masked.SeverityScore),
+		},
+	}
+}
+
+func iocFoundToSecretInfo(out output.IOCFound, matchIndex int) *pb.SecretInfo {
 	signature := ""
 	if len(out.Meta) != 0 {
 		signature = out.Meta[0]
 	}
-	severity := "low"
-	if out.FileSeverity != "" {
-		severity = out.FileSeverity
+	severity, score := NormalizeSeverity(out.FileSeverity, out.SeverityScore)
+
+	match := &pb.Match{
+		FullFilename: out.CompleteFilename,
 	}
+	if matchIndex >= 0 && matchIndex < len(out.Matches) {
+		found := out.Matches[matchIndex]
+		// Mask while preserving length and offsets.  Filename/layer are not
+		// secret material and must remain available to asset locators.
+		match.MatchedContent = MaskSecretValue(found.Data)
+		match.StartingIndex = int64(found.Offset)
+	}
+
 	return &pb.SecretInfo{
 		ImageLayerId: out.LayerID,
 		Rule: &pb.MatchRule{
 			Name:             out.RuleName,
 			SignatureToMatch: signature,
 		},
-		Match: &pb.Match{
-			FullFilename:   out.CompleteFilename,
-			MatchedContent: out.Matches[matchIndex].Data,
-			StartingIndex:  int64(out.Matches[matchIndex].Offset),
-		},
+		Match: match,
 		Severity: &pb.Severity{
 			Level: severity,
-			Score: float32(out.SeverityScore),
+			Score: float32(score),
 		},
 	}
 }
@@ -211,7 +276,14 @@ func WriteTableOutput(report *[]SecretFound) error {
 	)
 
 	for _, r := range *report {
-		table.Append([]string{r.PartToMatch, r.RuleName, r.Severity, r.CompleteFilename, r.Regex})
+		normalized := r.Normalize()
+		table.Append([]string{
+			normalized.PartToMatch,
+			normalized.RuleName,
+			normalized.Severity,
+			normalized.CompleteFilename,
+			normalized.Regex,
+		})
 	}
 	table.Render()
 	return nil
@@ -229,7 +301,8 @@ func CountBySeverity(report []SecretFound) SevCount {
 
 	for _, r := range report {
 		detail.Total += 1
-		switch r.Severity {
+		severity, _ := NormalizeSeverity(r.Severity, r.SeverityScore)
+		switch severity {
 		case HIGH:
 			detail.High += 1
 		case MEDIUM:

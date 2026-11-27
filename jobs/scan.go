@@ -18,9 +18,7 @@ type SecretScanDoc struct {
 
 func writeMultiScanData(secrets []*pb.SecretInfo, scan_id string) {
 	for _, secret := range secrets {
-		if SecretScanDir == HostMountDir {
-			secret.GetMatch().FullFilename = strings.Replace(secret.GetMatch().GetFullFilename(), SecretScanDir, "", 1)
-		}
+		sanitizeSecretFilename(secret)
 		secretScanDoc := SecretScanDoc{
 			SecretInfo: secret,
 			ScanID:     scan_id,
@@ -39,9 +37,7 @@ func writeMultiScanData(secrets []*pb.SecretInfo, scan_id string) {
 }
 
 func WriteSingleScanData(secret *pb.SecretInfo, scan_id string) {
-	if SecretScanDir == HostMountDir {
-		secret.GetMatch().FullFilename = strings.Replace(secret.GetMatch().GetFullFilename(), SecretScanDir, "", 1)
-	}
+	sanitizeSecretFilename(secret)
 	secretScanDoc := SecretScanDoc{
 		SecretInfo: secret,
 		ScanID:     scan_id,
@@ -56,4 +52,31 @@ func WriteSingleScanData(secret *pb.SecretInfo, scan_id string) {
 		log.Error().Err(err).Msg("Error in sending data to secretScanIndex")
 		return
 	}
+}
+
+// SanitizeFullFilename removes the host bind-mount prefix without touching an
+// unrelated path that merely contains the same string.  The remaining path is
+// still sufficient to locate the asset inside the scanned workload.
+func SanitizeFullFilename(fullFilename string) string {
+	if SecretScanDir != HostMountDir {
+		return fullFilename
+	}
+	if fullFilename == HostMountDir {
+		return ""
+	}
+	if strings.HasPrefix(fullFilename, HostMountDir+"/") {
+		return fullFilename[len(HostMountDir):]
+	}
+	return fullFilename
+}
+
+func sanitizeFullFilename(fullFilename string) string {
+	return SanitizeFullFilename(fullFilename)
+}
+
+func sanitizeSecretFilename(secret *pb.SecretInfo) {
+	if secret == nil || secret.Match == nil {
+		return
+	}
+	secret.Match.FullFilename = SanitizeFullFilename(secret.Match.FullFilename)
 }

@@ -90,6 +90,10 @@ func MatchPatternSignatures(contents io.ReadSeeker, path string, filename string
 		}
 	}
 
+	for i := range tempSecretsFound {
+		tempSecretsFound[i] = tempSecretsFound[i].Normalize()
+	}
+
 	return tempSecretsFound, nil
 }
 
@@ -141,6 +145,10 @@ func MatchSimpleSignatures(contents io.ReadSeeker, path string, filename string,
 		}
 	}
 
+	for i := range tempSecretsFound {
+		tempSecretsFound[i] = tempSecretsFound[i].Normalize()
+	}
+
 	return tempSecretsFound, nil
 }
 
@@ -159,6 +167,7 @@ func ProcessSignatures(configSignatures []core.ConfigSignature) {
 
 	for i, signature := range configSignatures {
 		signature.ID = i
+		signature.Severity = output.NormalizeSeverityLevel(signature.Severity)
 
 		if signature.Match != "" {
 			if signature.Severity == "" {
@@ -216,8 +225,9 @@ func ProcessSignatures(configSignatures []core.ConfigSignature) {
 			}
 		}
 
+		signature.Severity, signature.SeverityScore =
+			output.NormalizeSeverity(signature.Severity, signature.SeverityScore)
 		signatureIDMap[signature.ID] = signature
-
 	}
 
 	if len(simpleContentSignatures) != 0 {

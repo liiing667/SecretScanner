@@ -230,6 +230,11 @@ func (p *Publisher) IngestSecretScanResults(scanID string, secrets []SecretFound
 	data := []dsc.IngestersSecret{}
 
 	for _, secret := range secrets {
+		// Redact only credential material.  MaskSecret preserves and
+		// canonicalizes filename, offsets, rule metadata and severity so the
+		// ingested document still locates the real asset.
+		secret = MaskSecret(secret)
+
 		rule := dsc.NewIngestersSecretRule()
 		rule.SetId(int32(secret.RuleID))
 		rule.SetName(secret.RuleName)
