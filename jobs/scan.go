@@ -2,7 +2,6 @@ package jobs
 
 import (
 	"encoding/json"
-	"strings"
 	"sync"
 
 	pb "github.com/deepfence/agent-plugins-grpc/srcgo"
@@ -18,9 +17,7 @@ type SecretScanDoc struct {
 
 func writeMultiScanData(secrets []*pb.SecretInfo, scan_id string) {
 	for _, secret := range secrets {
-		if SecretScanDir == HostMountDir {
-			secret.GetMatch().FullFilename = strings.Replace(secret.GetMatch().GetFullFilename(), SecretScanDir, "", 1)
-		}
+		sanitizeSecretFilename(secret)
 		secretScanDoc := SecretScanDoc{
 			SecretInfo: secret,
 			ScanID:     scan_id,
@@ -39,9 +36,7 @@ func writeMultiScanData(secrets []*pb.SecretInfo, scan_id string) {
 }
 
 func WriteSingleScanData(secret *pb.SecretInfo, scan_id string) {
-	if SecretScanDir == HostMountDir {
-		secret.GetMatch().FullFilename = strings.Replace(secret.GetMatch().GetFullFilename(), SecretScanDir, "", 1)
-	}
+	sanitizeSecretFilename(secret)
 	secretScanDoc := SecretScanDoc{
 		SecretInfo: secret,
 		ScanID:     scan_id,
@@ -56,4 +51,23 @@ func WriteSingleScanData(secret *pb.SecretInfo, scan_id string) {
 		log.Error().Err(err).Msg("Error in sending data to secretScanIndex")
 		return
 	}
+}
+
+// SanitizeFullFilename strips the host bind-mount prefix from a reported
+// filename while honoring the real directory boundary. A sibling mount root
+// such as /fenced/mnt/host-backup must keep its full path: rewriting it would
+// make backup files appear to originate from the protected host root and
+// corrupt both hit attribution and exclusion handling.
+func SanitizeFullFilename(fullFilename string) string {
+	if SecretScanDir != HostMountDir {
+		return fullFilename
+	}
+	return RelativeToRoot(SecretScanDir, fullFilename)
+}
+
+func sanitizeSecretFilename(secret *pb.SecretInfo) {
+	if secret == nil || secret.Match == nil {
+		return
+	}
+	secret.GetMatch().FullFilename = SanitizeFullFilename(secret.GetMatch().GetFullFilename())
 }
