@@ -1,6 +1,7 @@
 package scan
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -60,6 +61,15 @@ func Scan(ctx *tasks.ScanContext,
 		extract extractor.FileExtractor
 		err     error
 	)
+	// A context scoped to this scan only. Callers may pass a per-scan
+	// cancellable context; otherwise fall back to the ScanContext so that
+	// cancelling one scan never cancels an unrelated one.
+	var scanCtx context.Context
+	if ctx != nil {
+		scanCtx = ctx.Context
+	} else {
+		scanCtx = context.Background()
+	}
 	switch stype {
 	case DirScan:
 		extract, err = extractor.NewDirectoryExtractor(filters, id, true)
@@ -75,21 +85,32 @@ func Scan(ctx *tasks.ScanContext,
 	}
 	defer extract.Close()
 
-	// results has to be 1 element max
-	// to avoid overwriting the buffer entries
-	results := make(chan []output.SecretFound)
+	// Buffer the results so that, when the scan is cancelled, the producer
+	// can still hand over findings already identified instead of blocking on a
+	// channel nobody drains. The consumer runs until the channel is closed,
+	// therefore every secret written before cancellation is preserved.
+	results := make(chan []output.SecretFound, 1)
 
 	wg := sync.WaitGroup{}
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
+		// Keep draining until the producer closes the channel: findings already
+		// in the buffer (or in flight) must reach the per-scan report even if
+		// the scan was cancelled.
 		for secrets := range results {
 			for _, secret := range secrets {
 				outputFn(secret, scanID)
 			}
 		}
 	}()
-	genscan.ApplyScan(ctx.Context, extract, func(f extractor.ExtractedFile) {
+	genscan.ApplyScan(scanCtx, extract, func(f extractor.ExtractedFile) {
+		// Stop producing new work as soon as this scan is cancelled.
+		select {
+		case <-scanCtx.Done():
+			return
+		default:
+		}
 		if ctx != nil {
 			err := ctx.Checkpoint("scan_phase")
 			if err != nil {
@@ -102,7 +123,15 @@ func Scan(ctx *tasks.ScanContext,
 			log.Info().Err(err).Str("file", f.Filename).Msg("error scanning file")
 		}
 
-		results <- s
+		// Deliver findings unless the scan is cancelled. On cancellation the
+		// buffered channel may still hold the last findings, which the consumer
+		// drains; a non-blocking send here guarantees the producer can never
+		// deadlock against a cancelled scan.
+		select {
+		case results <- s:
+		case <-scanCtx.Done():
+			return
+		}
 	})
 
 	close(results)

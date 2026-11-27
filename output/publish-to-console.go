@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	dsc "github.com/deepfence/golang_deepfence_sdk/client"
@@ -92,7 +93,8 @@ func buildClient() (*http.Client, error) {
 
 type Publisher struct {
 	client         *oahttp.OpenapiHttpClient
-	stopScanStatus chan bool
+	stopOnce       sync.Once
+	stopScanStatus chan struct{}
 }
 
 func GetHostname() string {
@@ -108,7 +110,10 @@ func NewPublisher(url string, port string, key string) (*Publisher, error) {
 	if err := client.APITokenAuthenticate(key); err != nil {
 		return nil, err
 	}
-	return &Publisher{client: client}, nil
+	return &Publisher{
+		client:         client,
+		stopScanStatus: make(chan struct{}),
+	}, nil
 }
 
 func (p *Publisher) SendReport(hostname, imageName, containerID, nodeType string) {
@@ -210,6 +215,7 @@ func (p *Publisher) PublishScanStatusPeriodic(scanID, status string) {
 	go func() {
 		p.PublishScanStatusMessage(scanID, "", status)
 		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
 		for {
 			select {
 			case <-ticker.C:
@@ -222,8 +228,11 @@ func (p *Publisher) PublishScanStatusPeriodic(scanID, status string) {
 }
 
 func (p *Publisher) StopPublishScanStatus() {
-	p.stopScanStatus <- true
-	time.Sleep(5 * time.Second)
+	// Close is idempotent and only stops this publisher's own goroutines, so
+	// concurrent scans each keep an isolated stop signal.
+	p.stopOnce.Do(func() {
+		close(p.stopScanStatus)
+	})
 }
 
 func (p *Publisher) IngestSecretScanResults(scanID string, secrets []SecretFound) error {

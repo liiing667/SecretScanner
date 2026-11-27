@@ -37,7 +37,6 @@ import (
 	"strconv"
 
 	"github.com/deepfence/SecretScanner/core"
-	"github.com/deepfence/SecretScanner/jobs"
 	"github.com/deepfence/SecretScanner/output"
 	"github.com/deepfence/SecretScanner/server"
 	"github.com/rs/zerolog"
@@ -45,7 +44,6 @@ import (
 
 	"google.golang.org/grpc"
 
-	out "github.com/deepfence/YaraHunter/pkg/output"
 	"github.com/deepfence/YaraHunter/pkg/runner"
 	yaraserver "github.com/deepfence/YaraHunter/pkg/server"
 	"github.com/deepfence/YaraHunter/pkg/threatintel"
@@ -93,9 +91,6 @@ func main() {
 	}
 
 	ctx, _ := signal.NotifyContext(context.Background(), os.Interrupt)
-
-	out.ScanStatusFilename = jobs.GetDfInstallDir() + "/var/log/fenced/secret-scan-log/secret_scan_log.log"
-	out.ScanFilename = jobs.GetDfInstallDir() + "/var/log/fenced/secret-scan/secret_scan.log"
 
 	runnerOpts := runner.RunnerOptions{
 		SocketPath:           *socketPath,

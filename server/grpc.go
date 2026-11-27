@@ -23,7 +23,24 @@ func (s *SecretGRPCServer) FindSecretInfo(c context.Context, r *pb.FindRequest) 
 		return &pb.FindResult{}, err
 	}
 
+	// Each request gets its own isolated job: a dedicated context, result file
+	// and status file. Concurrent scans therefore cannot mix findings, and
+	// cancelling one job never cancels or corrupts another.
+	job := jobs.NewScanJob(context.Background(), r.ScanId)
+	job.Register()
+
 	go func() {
+		defer func() {
+			job.Done()
+			job.Unregister()
+			log.Info().Str("scan_id", r.ScanId).
+				Int("secrets", job.SecretCount()).Msg("scan finished")
+		}()
+
+		if err := job.WriteStatus(jobs.ScanStatusStarting, ""); err != nil {
+			log.Error().Err(err).Str("scan_id", r.ScanId).Msg("failed to write scan status")
+		}
+
 		log.Info().Interface("request", r).Msg("request to scan")
 
 		namespace := ""
@@ -52,11 +69,28 @@ func (s *SecretGRPCServer) FindSecretInfo(c context.Context, r *pb.FindRequest) 
 			container,
 			yaraScanner,
 			func(res out.IOCFound, scanID string) {
+				// Drop findings produced after this scan was cancelled so a
+				// late callback can never resurrect a cancelled job's report.
+				select {
+				case <-job.Context().Done():
+					return
+				default:
+				}
 				for i := range res.Matches {
-					jobs.WriteSingleScanData(output.SecretToSecretInfo(res, i), scanID)
+					job.WriteSecret(output.SecretToSecretInfo(res, i))
 				}
 			},
 		)
+
+		status := jobs.ScanStatusCompleted
+		message := ""
+		if job.Context().Err() != nil {
+			status = jobs.ScanStatusCancelled
+			message = "scan cancelled"
+		}
+		if err := job.WriteStatus(status, message); err != nil {
+			log.Error().Err(err).Str("scan_id", r.ScanId).Msg("failed to write scan status")
+		}
 	}()
 	return &pb.FindResult{}, nil
 }
