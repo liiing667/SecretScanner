@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-func writeSecretScanStatus(status, scan_id, scan_message string) error {
+func WriteSecretScanStatus(status, scan_id, scan_message string) error {
 	var secretScanLogDoc = make(map[string]interface{})
 	secretScanLogDoc["scan_id"] = scan_id
 	secretScanLogDoc["scan_status"] = status

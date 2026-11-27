@@ -42,12 +42,18 @@ func getSanitizedString(imageName string) string {
 	return sanitizedName
 }
 
-// GetTmpDir Create a temporary directory to extract the contents of container image
-func GetTmpDir(imageName string) (string, error) {
+// GetTmpDirPath Return the temporary directory used to extract the contents
+// of a container image, without creating it
+func GetTmpDirPath(imageName string) string {
 	scanID := "df_" + getSanitizedString(imageName)
 
 	dir := *session.Options.TempDirectory
-	tempPath := filepath.Join(dir, "Deepfence", TempDirSuffix, scanID)
+	return filepath.Join(dir, "Deepfence", TempDirSuffix, scanID)
+}
+
+// GetTmpDir Create a temporary directory to extract the contents of container image
+func GetTmpDir(imageName string) (string, error) {
+	tempPath := GetTmpDirPath(imageName)
 
 	completeTempPath := path.Join(tempPath, ExtractedImageFilesDir)
 
